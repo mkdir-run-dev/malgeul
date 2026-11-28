@@ -43,7 +43,7 @@ macOS 메뉴바 받아쓰기 앱. 단축키(기본 F2)를 누르고 있는 동�
 ## 설치
 
 ```sh
-git clone --recursive <저장소 URL>
+git clone --recursive https://github.com/mkdir-run-dev/malgeul.git
 cd malgeul
 
 # whisper.cpp (Metal). 프로젝트에서 실제로 빌드한 옵션입니다.
@@ -63,14 +63,20 @@ cd ../..
 
 ### 서명
 
-`build-app.sh`는 `SIGN_IDENTITY` 환경변수에 코드 서명 인증서의 해시(앞자리만 써도 됨)나 이름을 넣으면 그 신원으로 고정 서명합니다. 인증서 목록은 `security find-identity -v -p codesigning`으로 봅니다.
+`build-app.sh`는 다음 순서로 서명 신원을 정합니다.
+
+1. `SIGN_IDENTITY` 환경변수에 코드 서명 인증서의 해시(앞자리만 써도 됨)나 이름이 있으면 그 신원으로 고정 서명합니다.
+2. 없으면 `security find-identity -v -p codesigning` 목록에서 첫 번째 `Apple Development` 인증서로 고정 서명합니다.
+3. 그것도 없으면 ad-hoc으로 서명하고 경고를 출력합니다.
 
 ```sh
 SIGN_IDENTITY="<인증서 해시 또는 이름>" ./build-app.sh release --install
 ```
 
-- 비워 두면 ad-hoc으로 서명합니다. 이 경우 재빌드할 때마다 OS가 다른 앱으로 보므로 권한을 다시 켜야 합니다.
-- `SIGN_IDENTITY` 로 서명에 실패하거나 30초 안에 끝나지 않으면(키체인 암호 묻기 등) ad-hoc으로 돌아가고, 그 사실을 출력합니다.
+- 고정 서명은 재빌드해도 권한이 유지됩니다. 다른 인증서로 바뀌면 OS가 다른 앱으로 보므로 권한을 다시 켜야 합니다.
+- ad-hoc 서명은 재빌드할 때마다 OS가 다른 앱으로 보므로 권한을 다시 켜야 합니다.
+- `Apple Development` 인증서가 여러 개면 2번은 목록의 첫 번째를 고릅니다. 다른 것을 쓰려면 `SIGN_IDENTITY`로 지정하세요.
+- 서명이 30초 안에 끝나지 않으면(키체인 암호 묻기 등) ad-hoc으로 돌아가고, 그 사실을 출력합니다.
 
 ### 권한
 

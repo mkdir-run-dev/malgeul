@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Observation
+import UniformTypeIdentifiers
 
 extension Notification.Name {
     /// 로그인 세션이 잠기고 풀릴 때 시스템이 뿌리는 분산 알림.
@@ -528,26 +529,45 @@ final class AppController {
         loadReplacer(force: true)
     }
 
-    /// '치환표 > 편집…': 쓰고 있는 치환표 파일을 기본 앱으로 연다.
-    /// .tsv 에 연결된 앱이 없거나 표 계산 앱이면(저장 형식이 깨질 수 있어) TextEdit 으로 연다.
+    /// '치환표 > 편집…': 쓰고 있는 치환표 파일을 텍스트 편집기로 연다.
+    /// .tsv 의 기본 앱은 표 계산 앱일 수 있어(저장 형식이 깨질 수 있다) 쓰지 않는다.
+    /// public.plain-text 의 기본 앱을 쓰고, 없거나 표 계산·문서 앱이면 TextEdit 으로 연다.
     func editReplaceTable() {
         guard let table = Paths.replaceTable() else { return }
         let workspace = NSWorkspace.shared
-        let defaultApp = workspace.urlForApplication(toOpen: table)
-        let isSpreadsheet = defaultApp.map { app in
-            ["Numbers.app", "Microsoft Excel.app", "LibreOffice"].contains { app.path.contains($0) }
-        } ?? false
-        if let defaultApp, !isSpreadsheet, workspace.open(table) {
-            Log.info("치환표 편집: \(defaultApp.lastPathComponent) · \(table.path)")
+        let textEdit = workspace.urlForApplication(withBundleIdentifier: "com.apple.TextEdit")
+        let plainTextApp = workspace.urlForApplication(toOpen: .plainText)
+        let app: URL?
+        let lookup: String
+        switch plainTextApp {
+        case nil:
+            (app, lookup) = (textEdit, "없음 → TextEdit")
+        case .some(let found) where Bundle(url: found)?.bundleIdentifier != "com.apple.TextEdit" && Self.isDocumentApp(found, workspace: workspace):
+            (app, lookup) = (textEdit, "\(found.lastPathComponent) 은 표 계산·문서 앱 → TextEdit")
+        case .some(let found):
+            (app, lookup) = (found, found.lastPathComponent)
+        }
+        guard let app else {
+            Log.error("치환표 편집 실패: 텍스트 편집기(TextEdit)를 찾지 못했다 · \(table.path)")
             return
         }
-        let textEdit = URL(fileURLWithPath: "/System/Applications/TextEdit.app", isDirectory: true)
-        workspace.open([table], withApplicationAt: textEdit, configuration: NSWorkspace.OpenConfiguration()) { _, error in
-            if let error {
-                Log.error("치환표 편집 실패(TextEdit): \(error.localizedDescription)")
+        Log.info("치환표 편집: \(app.lastPathComponent) · \(table.path) (plain-text 기본 앱: \(lookup))")
+        Task { @MainActor in
+            do {
+                _ = try await workspace.open([table], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+            } catch {
+                Log.error("치환표 편집 실패(\(app.lastPathComponent)): \(error.localizedDescription)")
             }
         }
-        Log.info("치환표 편집: TextEdit · \(table.path)")
+    }
+
+    /// 표 계산·문서 앱인가: 스프레드시트나 문서 파일의 기본 앱이다. 치환표를 다른 저장 형식으로 덮어쓸 수 있어 피한다.
+    /// Numbers 는 public.plain-text 도 연다고 선언하므로 선언만으로는 가려지지 않는다.
+    private static func isDocumentApp(_ app: URL, workspace: NSWorkspace) -> Bool {
+        let path = app.standardizedFileURL.path
+        return ["numbers", "xlsx", "pages", "docx"].contains { ext in
+            UTType(filenameExtension: ext).flatMap { workspace.urlForApplication(toOpen: $0) }?.standardizedFileURL.path == path
+        }
     }
 
     /// '치환표 > 백업에서 되돌리기'. 지금 파일을 먼저 백업한 뒤 그 백업 내용으로 원자적으로 덮어쓰고 다시 읽는다.

@@ -3,7 +3,8 @@
 # 사용법: ./build-app.sh [debug|release] [--install]
 #   --install 이면 /Applications/말글.app 에도 둔다.
 # 서명: SIGN_IDENTITY 환경변수에 코드 서명 인증서의 해시(앞자리만 써도 된다)나 이름을 넣으면 그 신원으로 고정 서명한다.
-#   재빌드해도 권한(손쉬운 사용·마이크)이 유지된다. 비워 두면 adhoc(-) 으로 서명하며, 이때는 재빌드할 때마다 권한을 다시 켜야 한다.
+#   없으면 키체인의 코드 서명 인증서 목록(security find-identity -v -p codesigning)에서 첫 번째 'Apple Development' 를 쓴다.
+#   둘 다 없을 때만 adhoc(-) 으로 서명하며, 이때는 재빌드할 때마다 권한(손쉬운 사용·마이크)을 다시 켜야 한다.
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -69,13 +70,25 @@ if [[ "$missing" != 0 ]]; then
   exit 1
 fi
 
-# 고정 서명. 키체인이 암호를 묻는 등 30초 안에 끝나지 않으면 멈춰 있지 않고 adhoc 으로 돌아간다.
-IDENTITY="${SIGN_IDENTITY:-}"
+# 키체인의 코드 서명 인증서 목록에서 첫 번째 'Apple Development' 의 해시. 없으면 아무것도 출력하지 않는다.
+development_identity() {
+  { /usr/bin/security find-identity -v -p codesigning 2>/dev/null || true; } | /usr/bin/awk '
+    index($0, "\"Apple Development: ") {
+      for (i = 1; i <= NF; i++) if ($i ~ /^[0-9A-Fa-f]+$/ && length($i) == 40) { print $i; exit }
+    }'
+}
+
+# 고정 서명. SIGN_IDENTITY 가 없으면 키체인의 첫 Apple Development 를 쓰고, 그것도 없을 때만 adhoc 이다.
+# 키체인이 암호를 묻는 등 30초 안에 끝나지 않으면 멈춰 있지 않고 adhoc 으로 돌아간다.
+IDENTITY="${SIGN_IDENTITY:-$(development_identity)}"
 SIGNED="adhoc"
-if [[ -n "$IDENTITY" ]] && perl -e 'alarm shift; exec @ARGV' 30 codesign --force --deep --sign "$IDENTITY" "$APP" >/dev/null 2>&1; then
+if [[ -z "$IDENTITY" ]]; then
+  echo "코드 서명 인증서가 없어 adhoc 으로 서명했다(SIGN_IDENTITY 를 넣거나 키체인에 Apple Development 인증서를 두면 고정 서명된다). 재빌드할 때마다 권한을 다시 켜야 한다" >&2
+  codesign --force --deep --sign - "$APP" >/dev/null 2>&1
+elif perl -e 'alarm shift; exec @ARGV' 30 codesign --force --deep --sign "$IDENTITY" "$APP" >/dev/null 2>&1; then
   SIGNED="고정 서명($IDENTITY)"
 else
-  [[ -n "$IDENTITY" ]] && echo "SIGN_IDENTITY 로 서명에 실패했거나 30초 안에 끝나지 않아 adhoc 으로 서명했다" >&2
+  echo "인증서로 서명에 실패했거나 30초 안에 끝나지 않아 adhoc 으로 서명했다" >&2
   codesign --force --deep --sign - "$APP" >/dev/null 2>&1
 fi
 codesign --verify --deep --strict "$APP"
