@@ -1,0 +1,76 @@
+# 받아쓰기 최종 텍스트 치환 사전. 한 줄에 "원문<TAB>바꿀 말".
+# 줄 앞에 # 를 붙이면 주석. 단어 경계에서만 바뀌고, 긴 구가 먼저 적용된다.
+# 원문 뒤에 조사나 어미(로, 를, 하고, 해줘 ...)가 붙으면 그대로 남는다. 예: 푸시하기 → push하기
+# 일반어와 겹치는 줄(풀, 배포, 테스트, 터미널, 함수, 로그)은 필요 없으면 지우세요.
+
+# PR
+피할	PR
+피알	PR
+피할 리뷰	PR 리뷰
+피알 리뷰	PR 리뷰
+PR 리뷰	PR 리뷰
+코드 리뷰	코드 리뷰
+리뷰	review
+
+# Git
+메인 프렌치	main 브랜치
+메인 브랜치	main 브랜치
+브랜치	branch
+머지	merge
+머지해줘	merge
+머지 해줘	merge
+커밋	commit
+푸시	push
+푸쉬	push
+풀리퀘스트	pull request
+풀 리퀘스트	pull request
+풀리퀘	pull request
+체크아웃	checkout
+풀	pull
+리베이스	rebase
+스테이시	stage
+스테이지	stage
+디프	diff
+깃헙	GitHub
+깃허브	GitHub
+직허브	GitHub
+직 허브	GitHub
+
+# 언어·프레임워크·도구
+클로드 코드	Claude Code
+클로드코드	Claude Code
+스위프트	Swift
+타입스크립트	TypeScript
+자바스크립트	JavaScript
+파이썬	Python
+리액트	React
+노드	Node
+도커	Docker
+쿠버네티스	Kubernetes
+터미널	terminal
+
+# 코딩 동작
+린트	lint
+링트	lint
+테스트	test
+함수	function
+비동기	async
+에이싱크	async
+어싱크	async
+어웨이트	await
+임포트	import
+익스포트	export
+디버그	debug
+로그	log
+빌드	build
+디플로이	deploy
+배포	deploy
+
+# 약자
+에이피아이	API
+제이슨	JSON
+유알엘	URL
+유아이	UI
+씨에스에스	CSS
+에이치티엠엘	HTML
+에스큐엘	SQL
