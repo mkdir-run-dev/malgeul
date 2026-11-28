@@ -94,6 +94,8 @@ SIGN_IDENTITY="<인증서 해시 또는 이름>" ./build-app.sh release --instal
 
 `~/Library/Application Support/말글/models/`에 whisper.cpp 용 `ggml-*.bin`을 넣습니다. 기본 이름은 `ggml-large-v3-turbo-q5_0.bin`이고, Hugging Face의 `ggerganov/whisper.cpp`에서 구합니다. 앱이 내려받지는 않습니다. 모델이 없으면 메뉴에 안내가 나옵니다.
 
+한국어를 주로 쓰면 `ggml-batisay-ko-turbo-q5_0.bin`을 쓸 수 있습니다. Hugging Face의 `batiai/batisay-ko-turbo`에서 구합니다. 같은 모델 폴더에 넣은 뒤, 메뉴의 '모델'에서 고르면 됩니다.
+
 ## 폴더 구조
 
 ```
