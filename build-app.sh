@@ -12,7 +12,8 @@ CONFIG="${1:-release}"
 MODE="${2:-}"
 # 패키지 폴더가 곧 저장소 루트다.
 REPO="$(pwd)"
-WHISPER_BIN="$REPO/third_party/whisper.cpp/build/bin"
+# whisper.cpp dylib 들. build-whisper.sh 가 패치를 적용해 빌드한 것이다.
+WHISPER_BIN="$REPO/build/whisper/cmake/bin"
 NAME="Malgeul"
 DISPLAY="말글"
 APP="build/$DISPLAY.app"
@@ -24,6 +25,7 @@ if [[ "$MODE" == "--install" ]] && pgrep -x "$NAME" >/dev/null; then
   exit 1
 fi
 
+"$REPO/build-whisper.sh"
 BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
 swift build -c "$CONFIG"
 

@@ -1,10 +1,10 @@
 # 말글
 
-macOS 메뉴바 받아쓰기 앱. 단축키(기본 F2)를 누르고 있는 동안 마이크로 녹음하고, 손을 떼면 로컬 whisper.cpp 모델로 받아써서 캐럿 위치에 붙여넣습니다. 서버 없이 whisper.cpp를 라이브러리로 직접 연결해 씁니다.
+macOS 메뉴바 받아쓰기 앱. 단축키(기본 F2)를 누르고 있는 동안 마이크로 녹음하고, 손을 떼면 로컬 whisper.cpp 모델로 받아써서 캐럿 위치에 붙여넣습니다. 서버 없이 whisper.cpp를 라이브러리로 직접 연결해 씁니다. 모델 가중치는 파일 매핑으로 올려서, 모델을 올린 동안 앱의 메모리(footprint)가 약 800MB에서 약 200MB입니다.
 
 - 앱 이름: 말글 (실행 파일 `Malgeul`, 번들 ID `com.bagjongyeon.malgeul`)
 - 요구 사항: Swift 6 도구 모음(`swift-tools-version 6.0`), cmake
-- 최소 macOS: 실행 파일은 14입니다. 다만 아래 명령으로 빌드한 whisper.cpp dylib 는 빌드한 macOS 버전이 최소가 됩니다(macOS 27 에서 빌드하면 27.0). 그래서 그 앱은 빌드한 OS 보다 오래된 macOS 에서는 로드되지 않습니다. 더 오래된 macOS 도 지원하려면 cmake 에 `-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0` 을 더하세요. 이 조합은 확인하지 않았습니다.
+- 최소 macOS: 실행 파일은 14입니다. 다만 `build-whisper.sh`로 빌드한 whisper.cpp dylib 는 빌드한 macOS 버전이 최소가 됩니다(macOS 27 에서 빌드하면 27.0). 그래서 그 앱은 빌드한 OS 보다 오래된 macOS 에서는 로드되지 않습니다. 더 오래된 macOS 도 지원하려면 `build-whisper.sh`의 cmake 명령에 `-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0` 을 더하세요. 이 조합은 확인하지 않았습니다.
 
 ## 기능
 
@@ -29,6 +29,10 @@ macOS 메뉴바 받아쓰기 앱. 단축키(기본 F2)를 누르고 있는 동�
 - 모델 폴더의 `ggml-*.bin` 목록에서 고르면 그 모델을 다시 올립니다. 올릴 때 짧은 무음으로 첫 디코드 예열을 합니다.
 - 화면 잠금·시스템 잠자기일 때 모델을 내리고, 잠금 해제·깨어남일 때 다시 올립니다. 화면만 꺼질 때는 내리지 않습니다.
 - greedy(beam 1), 언어 ko, 스레드 4.
+- 가중치는 파일 매핑으로 올립니다. 처음 올리는 모델은 텐서를 32바이트에 맞춰 늘어놓은 정렬 복사본을 `~/Library/Application Support/말글/cache/`에 만들고, 다음부터는 그 복사본을 매핑합니다. 복사본은 모델 하나당 모델과 거의 같은 크기입니다(`large-v3-turbo-q5_0` 계열은 약 547MB).
+- 복사본의 머리글에는 원본 모델의 경로·크기·수정 시각이 있습니다. 하나라도 다르면 복사본을 다시 만듭니다. 원본 모델 파일은 건드리지 않습니다. 복사본을 지우면 다음 올림 때 다시 생깁니다.
+- 복사본을 만들 수 없거나 매핑할 수 없으면 모델을 일반 방식으로 올립니다. 이때는 메모리가 약 800MB로 돌아가고 로그에 그 사실이 남습니다.
+- 줄어드는 것은 앱에 계상되는 footprint입니다. GPU가 가중치 페이지를 쓰는 동안 그 페이지는 시스템 메모리에 고정되는데, 이것은 패치 전의 사적 메모리도 같았습니다. 그래서 기계가 실제로 쓰는 물리 메모리는 패치 전과 비슷합니다.
 
 **치환표 메뉴**
 
@@ -46,20 +50,31 @@ macOS 메뉴바 받아쓰기 앱. 단축키(기본 F2)를 누르고 있는 동�
 git clone --recursive https://github.com/mkdir-run-dev/malgeul.git
 cd malgeul
 
-# whisper.cpp (Metal). 프로젝트에서 실제로 빌드한 옵션입니다.
-cd third_party/whisper.cpp
-cmake -B build -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DBUILD_SHARED_LIBS=ON -DWHISPER_BUILD_SERVER=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j --config Release
-cd ../..
-
 ./build-app.sh release --install
 ```
 
 - `--recursive` 없이 clone 했다면 `git submodule update --init`을 먼저 하세요.
-- 앱은 `whisper-server` 를 쓰지 않습니다. `WHISPER_BUILD_SERVER` 는 실제 빌드와 옵션을 맞추려고 남긴 것입니다.
+- `build-app.sh`는 먼저 `build-whisper.sh`를 돌립니다. `build-whisper.sh`는 서브모듈 `third_party/whisper.cpp`의 HEAD 를 `build/whisper/src`로 내보내고, 거기에 `patches/whisper-mmap.patch`를 적용한 뒤 `build/whisper/cmake/bin`에 라이브러리를 빌드합니다. 서브모듈 작업 트리는 바뀌지 않습니다. 예제·시험·서버는 빌드하지 않습니다.
+- 서브모듈 커밋과 패치가 그대로면 `build-whisper.sh`는 다시 빌드하지 않습니다.
+- whisper.cpp 단독으로 다시 빌드하려면 `./build-whisper.sh`를 실행하세요. 패치를 고쳤다면 저절로 다시 빌드합니다.
 - `swift build` 때 `linking with dylib '@rpath/libwhisper.1.dylib' which was built for newer version` 경고가 나옵니다. 실행 파일(최소 14.0)과 whisper.cpp dylib(최소 = 빌드한 OS 버전)이 달라서입니다.
 - `build-app.sh`는 `build/말글.app`을 만들고, `--install`이면 `/Applications/말글.app`에 놓습니다. 말글이 실행 중이면 설치하지 않습니다.
 - `--install` 없이 `./build-app.sh release`만 하면 번들만 만듭니다.
+
+### whisper.cpp 패치
+
+`patches/whisper-mmap.patch`는 whisper.cpp 868e555에 두 가지를 더합니다.
+
+- `whisper_model_loader`에 `skip` 콜백. 모델 파일에서 텐서 데이터를 건너뛸 때 씁니다.
+- `whisper_init_from_file_with_params_mmap(path_model, path_mmap, params)`와 `whisper_get_mmap_info(ctx)`. 가중치를 `path_mmap`의 읽기 전용 매핑에 놓습니다.
+
+whisper.cpp 의 ggml 파일은 텐서를 채움 없이 이어 쓰므로 모델 파일을 바로 매핑하면 텐서가 32바이트 경계에 놓이지 않습니다. Metal 커널은 그 정렬을 요구합니다. 그래서 정렬 복사본을 따로 만듭니다. 이 순서로 시도합니다.
+
+1. 기존 복사본이 원본 모델과 맞으면 그것을 매핑합니다. 앞·가운데·끝 텐서의 처음 64 KiB를 원본과 대조합니다.
+2. 맞지 않으면 복사본을 다시 만듭니다. 임시 파일에 쓰고 디스크로 내보낸 뒤 이름을 바꿉니다.
+3. 둘 다 실패하면 원본 `whisper_init_from_file_with_params`와 같이 올립니다.
+
+서브모듈을 새 커밋으로 올리면 패치가 안 맞을 수 있습니다. 그때 `build-whisper.sh`는 `patch` 단계에서 멈춥니다.
 
 ### 서명
 
@@ -102,6 +117,8 @@ SIGN_IDENTITY="<인증서 해시 또는 이름>" ./build-app.sh release --instal
 .
 ├── Package.swift
 ├── build-app.sh              번들 빌드·설치
+├── build-whisper.sh          패치를 적용한 whisper.cpp 라이브러리 빌드
+├── patches/                  whisper.cpp 패치 (whisper-mmap.patch)
 ├── Sources/
 │   ├── CWhisper/             whisper.cpp 헤더를 Swift 로 가져오는 모듈
 │   └── Malgeul/              앱 소스
@@ -129,8 +146,9 @@ SIGN_IDENTITY="<인증서 해시 또는 이름>" ./build-app.sh release --instal
 사용자 데이터 위치:
 
 - 모델: `~/Library/Application Support/말글/models/`
+- 정렬 복사본: `~/Library/Application Support/말글/cache/` (모델당 하나, 지워도 다음 올림 때 다시 생깁니다)
 - 치환표: `~/Library/Application Support/말글/replace/replace.tsv`, 백업은 그 옆 `backups/`
-- 로그: `~/Library/Logs/말글/malgeul.log`
+- 로그: `~/Library/Logs/말글/malgeul.log`. 모델을 올릴 때마다 파일 매핑을 썼는지가 남고, 복사본을 만들었으면 그 시간과 크기도 남습니다.
 - 설정: UserDefaults (`com.bagjongyeon.malgeul`)
 
 치환표는 첫 실행 때 번들 기본값(`Resources/replace.default.tsv`)을 복사해 만듭니다. 형식은 `원문<TAB>바꿀 말`이고 `#`로 시작하는 줄은 주석입니다. 설정 키 `replaceTablePath`로 다른 파일을 지정할 수 있습니다.
@@ -149,7 +167,7 @@ SIGN_IDENTITY="<인증서 해시 또는 이름>" ./build-app.sh release --instal
 | `--recover-sim` | USB 뽑기처럼 버퍼 0 → 재구성 → 재시도를 흉내 냅니다 (장치는 건드리지 않음) |
 | `--rate-check` | C300 샘플레이트를 48000→96000→48000으로 바꾸며 재구성을 봅니다 (끝에 원복) |
 | `--set-rate <Hz>` | C300 샘플레이트를 직접 바꿉니다 (원복용) |
-| `--sleep-sim [--model <path>]` | 실제 잠금 없이 잠금·해제와 같은 함수로 모델을 내렸다 올리며 메모리를 잽니다 |
+| `--sleep-sim [--model <path>] [--cycles <N>] [--switch <path>]` | 실제 잠금 없이 잠금·해제와 같은 함수로 모델을 내렸다 올리며 메모리를 잽니다. `--cycles`면 올림·내림을 N번 더 반복하고, 매 회 내림 2초 뒤의 footprint를 적습니다. `--switch`면 끝에 그 모델로 바꿨다가 원래 모델로 돌아옵니다 |
 | `--convert-check` | 마이크를 열지 않고 48kHz·44.1kHz 입력이 16kHz mono로 바뀌는지 봅니다 |
 | `--replace-selftest` | 치환표 백업·상한·되돌리기를 임시 폴더로 검사합니다 |
 | `--caret-check [--app <번들 ID>] [--show-hud]` | 캐럿 위치를 출력합니다 |
@@ -182,4 +200,4 @@ Malgeul --wav-sim wavs/mixed_ko_en.wav wavs/code_async.wav wavs/code_github_push
 
 ## 라이선스
 
-whisper.cpp는 [MIT](third_party/whisper.cpp/LICENSE)입니다.
+whisper.cpp는 [MIT](third_party/whisper.cpp/LICENSE)입니다. `patches/whisper-mmap.patch`는 빌드 때만 적용되는 로컬 패치이고, 서브모듈과 그 라이선스 파일은 바꾸지 않습니다.

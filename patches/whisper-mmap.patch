@@ -1,0 +1,562 @@
+--- a/include/whisper.h
++++ b/include/whisper.h
+@@ -160,6 +160,8 @@
+         size_t (*read)(void * ctx, void * output, size_t read_size);
+         bool    (*eof)(void * ctx);
+         void  (*close)(void * ctx);
++        // 말글 패치. 앞으로 skip_size 바이트를 건너뛴다. 없을 수도 있다(NULL).
++        void  (*skip)(void * ctx, size_t skip_size);
+     } whisper_model_loader;
+ 
+     // grammar element type
+@@ -210,7 +212,21 @@
+     WHISPER_API struct whisper_context * whisper_init_from_file_with_params  (const char * path_model,              struct whisper_context_params params);
+     WHISPER_API struct whisper_context * whisper_init_from_buffer_with_params(void * buffer, size_t buffer_size,    struct whisper_context_params params);
+     WHISPER_API struct whisper_context * whisper_init_with_params            (struct whisper_model_loader * loader, struct whisper_context_params params);
++
++    // 말글(malgeul) 패치. 가중치를 사적 메모리로 읽지 않고 정렬 복사본(path_mmap)의 읽기 전용 매핑 그대로 쓴다.
++    // 복사본은 텐서를 32바이트에 맞춰 늘어놓은 파일이다. 없거나 원본 모델과 맞지 않으면 만들고,
++    // 못 만들거나 매핑할 수 없으면 whisper_init_from_file_with_params 와 같이 올린다.
++    WHISPER_API struct whisper_context * whisper_init_from_file_with_params_mmap(const char * path_model, const char * path_mmap, struct whisper_context_params params);
++
++    struct whisper_mmap_info {
++        bool   used;      // 가중치가 복사본 매핑으로 올라갔는가
++        bool   built;     // 이번 올림에서 복사본을 만들었는가
++        double build_ms;  // 복사본을 만드는 데 걸린 시간
++        size_t bytes;     // 복사본 크기(바이트)
++    };
+ 
++    WHISPER_API struct whisper_mmap_info whisper_get_mmap_info(const struct whisper_context * ctx);
++
+     // These are the same as the above, but the internal state of the context is not allocated automatically
+     // It is the responsibility of the caller to allocate the state using whisper_init_state() (#523)
+     WHISPER_API struct whisper_context * whisper_init_from_file_with_params_no_state  (const char * path_model,              struct whisper_context_params params);
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -40,6 +40,22 @@
+ #include <string>
+ #include <thread>
+ #include <vector>
++
++// 말글 패치: 가중치를 파일 매핑으로 올린다. macOS 와 Linux 만.
++#if defined(__APPLE__) || defined(__linux__)
++#define WHISPER_MMAP 1
++#include <fcntl.h>
++#include <limits.h>
++#include <stdlib.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#if defined(__APPLE__)
++#define WHISPER_MMAP_MTIME(st) (st).st_mtimespec
++#else
++#define WHISPER_MMAP_MTIME(st) (st).st_mtim
++#endif
++#endif
+ 
+ #ifdef _MSC_VER
+ #include <codecvt>
+@@ -920,8 +936,94 @@
+     bool has_vad_segments = false;
+ 
+     std::vector<vad_time_mapping> vad_mapping_table;
++};
++
++#if defined(WHISPER_MMAP)
++// whisper 의 ggml 파일은 텐서 바이트를 채움 없이 이어 쓴다. 그래서 텐서 대부분이 32바이트 경계(Metal 커널의 요구)에서
++// 시작하지 않고, 모델 파일을 바로 매핑하면 커널이 쓰레기 값을 읽는다. 대신 텐서를 32바이트에 맞춰 늘어놓은 복사본을
++// 만들어 그것을 매핑한다. 복사본의 머리글에는 원본의 경로 해시·크기·수정 시각이 있다. 하나라도 다르면 다른 모델의
++// 복사본이므로 다시 만든다.
++#define WHISPER_MMAP_MAGIC   "MLGM"
++#define WHISPER_MMAP_VERSION 1
++#define WHISPER_MMAP_ALIGN   32
++#define WHISPER_MMAP_SAMPLE  (64 * 1024)
++
++struct whisper_mmap_source {
++    uint64_t path_hash;
++    uint64_t size;
++    int64_t  mtime_sec;
++    int64_t  mtime_nsec;
+ };
++
++struct whisper_mmap_header {
++    char     magic[4];
++    uint32_t version;
++    uint64_t src_path_hash;
++    uint64_t src_size;
++    int64_t  src_mtime_sec;
++    int64_t  src_mtime_nsec;
++    uint64_t data_end; // 텐서 데이터의 끝. 이 머리글 다음부터 센다
++    char     pad[16];  // 머리글을 64바이트로 맞춰 텐서의 32바이트 정렬을 지킨다
++};
++static_assert(sizeof(whisper_mmap_header) == 64, "whisper_mmap_header must be 64 bytes");
++
++static uint64_t whisper_mmap_hash(const char * text) {
++    uint64_t hash = 1469598103934665603ull;
++    for (const unsigned char * p = (const unsigned char *) text; *p; ++p) {
++        hash = (hash ^ *p) * 1099511628211ull;
++    }
++    return hash;
++}
+ 
++// 원본 모델 파일의 지금 모습. 심볼릭 링크는 실제 경로로 펴서 센다.
++static bool whisper_mmap_source_stat(whisper_mmap_source & src, const char * path_model) {
++    struct stat st = {};
++    char real[PATH_MAX];
++    if (stat(path_model, &st) != 0 || realpath(path_model, real) == NULL) {
++        return false;
++    }
++    src.path_hash  = whisper_mmap_hash(real);
++    src.size       = (uint64_t) st.st_size;
++    src.mtime_sec  = (int64_t) WHISPER_MMAP_MTIME(st).tv_sec;
++    src.mtime_nsec = (int64_t) WHISPER_MMAP_MTIME(st).tv_nsec;
++    return true;
++}
++
++// path_mmap 의 복사본이 이 원본의 것인가. 머리글과 파일 길이만 본다.
++static bool whisper_mmap_matches(const char * path_mmap, const whisper_mmap_source & src) {
++    const int fd = open(path_mmap, O_RDONLY | O_CLOEXEC);
++    if (fd == -1) {
++        return false;
++    }
++    whisper_mmap_header head = {};
++    struct stat st = {};
++    const bool ok = fstat(fd, &st) == 0 && (uint64_t) st.st_size >= sizeof(head) &&
++                    pread(fd, &head, sizeof(head), 0) == (ssize_t) sizeof(head);
++    close(fd);
++    return ok && memcmp(head.magic, WHISPER_MMAP_MAGIC, 4) == 0 && head.version == WHISPER_MMAP_VERSION &&
++           head.src_path_hash == src.path_hash && head.src_size == src.size &&
++           head.src_mtime_sec == src.mtime_sec && head.src_mtime_nsec == src.mtime_nsec &&
++           head.data_end > 0 && (uint64_t) st.st_size == sizeof(head) + head.data_end;
++}
++
++static void * whisper_mmap_open(const char * path, size_t & len) {
++    const int fd = open(path, O_RDONLY | O_CLOEXEC);
++    if (fd == -1) {
++        return nullptr;
++    }
++    struct stat st = {};
++    if (fstat(fd, &st) != 0) {
++        close(fd);
++        return nullptr;
++    }
++    const size_t page = sysconf(_SC_PAGESIZE);
++    len = ((size_t) st.st_size + page - 1) / page * page;
++    void * addr = mmap(nullptr, len, PROT_READ, MAP_SHARED, fd, 0);
++    close(fd);
++    return addr == MAP_FAILED ? nullptr : addr;
++}
++#endif
++
+ struct whisper_context {
+     int64_t t_load_us  = 0;
+     int64_t t_start_us = 0;
+@@ -937,6 +1039,20 @@
+     whisper_state * state = nullptr;
+ 
+     std::string path_model; // populated by whisper_init_from_file_with_params()
++
++#if defined(WHISPER_MMAP)
++    // 말글 패치: 이번 올림의 가중치 파일 매핑. whisper_mmap_* 함수를 본다.
++    std::string mmap_path;                  // 정렬 복사본 경로. 비어 있으면 파일 매핑을 쓰지 않는다
++    bool mmap_build = false;                // 복사본을 만들면서 올리는가
++    whisper_mmap_source mmap_source = {};   // 원본 모델 파일의 경로 해시·크기·수정 시각
++    ggml_backend_dev_t mmap_dev = nullptr;  // 복사본을 감싸는 디바이스
++    void * mmap_addr = nullptr;
++    size_t mmap_len = 0;
++    std::string mmap_tmp;                   // 복사본을 만드는 동안의 임시 파일
++    int mmap_tmp_fd = -1;
++    int64_t mmap_build_start_us = 0;
++    whisper_mmap_info mmap_info = {};
++#endif
+ };
+ 
+ struct whisper_global {
+@@ -1491,6 +1607,140 @@
+ //
+ // see the convert-pt-to-ggml.py script for details
+ //
++#if defined(WHISPER_MMAP)
++// 이번 올림에서 파일 매핑에 놓을 텐서의 버퍼 타입과, 기존 복사본을 감싼 버퍼.
++struct whisper_mmap_plan {
++    ggml_backend_buffer_type_t buft = nullptr; // 매핑에 놓을 텐서의 버퍼 타입. 매핑을 쓸 수 없으면 nullptr
++    ggml_backend_buffer_t buf = nullptr;       // 기존 복사본을 감싼 버퍼. 복사본을 만들 때는 nullptr
++    size_t count = 0;                          // 매핑에 놓을 텐서 수
++    size_t max_tensor = 0;                     // 그 가운데 가장 큰 텐서의 바이트 수
++    bool ok = true;                            // 매핑을 쓰기로 했는데 못 쓰면 false
++};
++
++static void whisper_mmap_close(whisper_context & wctx) {
++    if (wctx.mmap_addr) {
++        munmap(wctx.mmap_addr, wctx.mmap_len);
++        wctx.mmap_addr = nullptr;
++        wctx.mmap_len = 0;
++    }
++    if (wctx.mmap_tmp_fd != -1) {
++        close(wctx.mmap_tmp_fd);
++        wctx.mmap_tmp_fd = -1;
++        unlink(wctx.mmap_tmp.c_str());
++    }
++}
++
++// 올림에 실패했을 때 정리한다. 매핑을 감싼 버퍼가 매핑보다 먼저 풀려야 Metal 디바이스가 종료 때 주장하지 않는다.
++static void whisper_mmap_abort(whisper_context & wctx) {
++    for (auto & buf : wctx.model.buffers) {
++        ggml_backend_buffer_free(buf);
++    }
++    wctx.model.buffers.clear();
++    whisper_mmap_close(wctx);
++}
++
++// 이번 올림에 파일 매핑을 쓸 수 있는지 정한다. 기존 복사본을 쓰기로 했으면 여기서 매핑하고 버퍼까지 만든다.
++// 복사본을 만들기로 했으면 임시 파일만 연다. 매핑은 텐서를 다 읽은 뒤 whisper_mmap_finish 에서 얹는다.
++static whisper_mmap_plan whisper_mmap_begin(whisper_context & wctx, const std::map<ggml_backend_buffer_type_t, ggml_context *> & ctx_map) {
++    whisper_mmap_plan plan;
++
++    // 호스트 메모리를 감쌀 수 있는 디바이스를 찾는다. GPU 를 먼저 본다.
++    for (int pass = 0; pass < 2 && plan.buft == nullptr; ++pass) {
++        for (const auto & p : ctx_map) {
++            ggml_backend_dev_t dev = ggml_backend_buft_get_device(p.first);
++            ggml_backend_dev_props props = {};
++            if (dev) {
++                ggml_backend_dev_get_props(dev, &props);
++            }
++            const bool gpu = dev && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU;
++            if (!dev || !props.caps.buffer_from_host_ptr || !props.caps.mmap_support || (pass == 0 && !gpu)) {
++                continue;
++            }
++            for (struct ggml_tensor * t = ggml_get_first_tensor(p.second); t; t = ggml_get_next_tensor(p.second, t)) {
++                plan.count++;
++                plan.max_tensor = std::max(plan.max_tensor, ggml_nbytes(t));
++            }
++            if (plan.count > 0) {
++                plan.buft = p.first;
++                wctx.mmap_dev = dev;
++            }
++            break;
++        }
++    }
++    if (plan.buft == nullptr) {
++        WHISPER_LOG_INFO("%s: no backend can wrap a file mapping - loading normally\n", __func__);
++        return plan;
++    }
++
++    if (wctx.mmap_build) {
++        // 완성할 때까지 임시 파일에 쓴다. 프로세스마다 이름이 다르므로 동시에 만들어도 섞이지 않는다.
++        wctx.mmap_build_start_us = ggml_time_us();
++        wctx.mmap_tmp = wctx.mmap_path + "." + std::to_string(getpid()) + ".tmp";
++        wctx.mmap_tmp_fd = open(wctx.mmap_tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
++        if (wctx.mmap_tmp_fd == -1) {
++            WHISPER_LOG_WARN("%s: cannot create '%s'\n", __func__, wctx.mmap_tmp.c_str());
++            plan.ok = false;
++        }
++        return plan;
++    }
++
++    if (!whisper_mmap_matches(wctx.mmap_path.c_str(), wctx.mmap_source)) {
++        WHISPER_LOG_WARN("%s: aligned copy '%s' is missing or stale\n", __func__, wctx.mmap_path.c_str());
++        plan.ok = false;
++        return plan;
++    }
++    wctx.mmap_addr = whisper_mmap_open(wctx.mmap_path.c_str(), wctx.mmap_len);
++    if (!wctx.mmap_addr) {
++        WHISPER_LOG_WARN("%s: cannot map '%s'\n", __func__, wctx.mmap_path.c_str());
++        plan.ok = false;
++        return plan;
++    }
++    plan.buf = ggml_backend_dev_buffer_from_host_ptr(wctx.mmap_dev, wctx.mmap_addr, wctx.mmap_len, plan.max_tensor);
++    if (!plan.buf) {
++        WHISPER_LOG_WARN("%s: cannot wrap '%s' in a backend buffer\n", __func__, wctx.mmap_path.c_str());
++        plan.ok = false;
++        return plan;
++    }
++    wctx.model.buffers.emplace_back(plan.buf);
++    wctx.mmap_info = { true, false, 0.0, wctx.mmap_len };
++    WHISPER_LOG_INFO("%s: weights stay in the read-only mapping of '%s'\n", __func__, wctx.mmap_path.c_str());
++    return plan;
++}
++
++// 복사본을 완성한다. 머리글을 쓰고 디스크로 내보낸 뒤 이름을 바꾼다. 그래서 중간에 죽어도 반쯤 된 복사본이 남지 않는다.
++static ggml_backend_buffer_t whisper_mmap_finish(whisper_context & wctx, const whisper_mmap_plan & plan, const size_t data_end) {
++    whisper_mmap_header head = {};
++    memcpy(head.magic, WHISPER_MMAP_MAGIC, 4);
++    head.version        = WHISPER_MMAP_VERSION;
++    head.src_path_hash  = wctx.mmap_source.path_hash;
++    head.src_size       = wctx.mmap_source.size;
++    head.src_mtime_sec  = wctx.mmap_source.mtime_sec;
++    head.src_mtime_nsec = wctx.mmap_source.mtime_nsec;
++    head.data_end       = data_end;
++
++    ggml_backend_buffer_t buf = nullptr;
++    if (pwrite(wctx.mmap_tmp_fd, &head, sizeof(head), 0) == (ssize_t) sizeof(head) && fsync(wctx.mmap_tmp_fd) == 0) {
++        close(wctx.mmap_tmp_fd);
++        wctx.mmap_tmp_fd = -1;
++        if (rename(wctx.mmap_tmp.c_str(), wctx.mmap_path.c_str()) == 0) {
++            wctx.mmap_addr = whisper_mmap_open(wctx.mmap_path.c_str(), wctx.mmap_len);
++            if (wctx.mmap_addr) {
++                buf = ggml_backend_dev_buffer_from_host_ptr(wctx.mmap_dev, wctx.mmap_addr, wctx.mmap_len, plan.max_tensor);
++            }
++        }
++    }
++    if (!buf) {
++        WHISPER_LOG_WARN("%s: could not create the aligned copy '%s' (%s)\n", __func__, wctx.mmap_path.c_str(), strerror(errno));
++        whisper_mmap_close(wctx);
++        return nullptr;
++    }
++    wctx.model.buffers.emplace_back(buf);
++    wctx.mmap_info = { true, true, (ggml_time_us() - wctx.mmap_build_start_us) / 1000.0, wctx.mmap_len };
++    WHISPER_LOG_INFO("%s: created the aligned copy '%s' (%.1f MB in %.0f ms)\n", __func__, wctx.mmap_path.c_str(), wctx.mmap_len / 1e6, wctx.mmap_info.build_ms);
++    return buf;
++}
++#endif
++
+ static bool whisper_model_load(struct whisper_model_loader * loader, whisper_context & wctx) {
+     WHISPER_LOG_INFO("%s: loading model\n", __func__);
+ 
+@@ -1858,12 +2108,31 @@
+         }
+ 
+         ggml_free(ctx);
++    }
++
++#if defined(WHISPER_MMAP)
++    // 말글 패치: 파일 매핑을 쓰기로 했다면 그 버퍼 타입의 텐서는 사적 메모리에 할당하지 않는다.
++    whisper_mmap_plan mmap_plan;
++    size_t mmap_cursor = 0; // 복사본에 지금까지 놓은 텐서 데이터의 끝
++    size_t mmap_seen = 0;
++    std::vector<std::pair<struct ggml_tensor *, size_t>> mmap_placed; // 복사본을 만드는 동안 놓을 텐서와 그 자리
++    if (!wctx.mmap_path.empty()) {
++        mmap_plan = whisper_mmap_begin(wctx, ctx_map);
++        if (!mmap_plan.ok) {
++            return false;
++        }
+     }
++#endif
+ 
+     // allocate tensors in the backend buffers
+     for (auto & p : ctx_map) {
+         ggml_backend_buffer_type_t buft = p.first;
+         ggml_context * ctx = p.second;
++#if defined(WHISPER_MMAP)
++        if (buft == mmap_plan.buft) {
++            continue; // its tensors are placed in the file mapping below
++        }
++#endif
+         ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft);
+         if (buf) {
+             model.buffers.emplace_back(buf);
+@@ -1944,6 +2213,44 @@
+                 return false;
+             }
+ 
++#if defined(WHISPER_MMAP)
++            if (mmap_plan.buft != nullptr && tensor->buffer == nullptr) {
++                // 말글 패치: 텐서를 읽어 넣지 않는다. 복사본의 32바이트 정렬 자리에 그대로 놓는다.
++                const size_t nbytes  = ggml_nbytes(tensor);
++                const size_t offset = (mmap_cursor + WHISPER_MMAP_ALIGN - 1) / WHISPER_MMAP_ALIGN * WHISPER_MMAP_ALIGN;
++                uint8_t * addr = (uint8_t *) wctx.mmap_addr + sizeof(whisper_mmap_header) + offset;
++                if (mmap_plan.buf) {
++                    if (sizeof(whisper_mmap_header) + offset + nbytes > wctx.mmap_len) {
++                        WHISPER_LOG_ERROR("%s: tensor '%s' does not fit in the aligned copy\n", __func__, name.data());
++                        return false;
++                    }
++                    // 앞·가운데·끝 텐서의 처음 64 KiB 만 원본과 대조한다. 복사본이 깨졌다면 여기서 걸린다.
++                    const bool sampled = mmap_seen == 0 || mmap_seen == mmap_plan.count / 2 || mmap_seen + 1 == mmap_plan.count;
++                    const size_t check = sampled ? std::min(nbytes, (size_t) WHISPER_MMAP_SAMPLE) : 0;
++                    if (check > 0) {
++                        std::vector<char> held(check);
++                        loader->read(loader->context, held.data(), check);
++                        if (memcmp(held.data(), addr, check) != 0) {
++                            WHISPER_LOG_WARN("%s: aligned copy '%s' does not match the model file at '%s'\n", __func__, wctx.mmap_path.c_str(), name.data());
++                            return false;
++                        }
++                    }
++                    loader->skip(loader->context, nbytes - check);
++                    ggml_backend_tensor_alloc(mmap_plan.buf, tensor, addr);
++                } else {
++                    // 복사본 만들기. 읽은 텐서를 임시 파일에 쓴다.
++                    read_buf.resize(nbytes);
++                    if (loader->read(loader->context, read_buf.data(), nbytes) != nbytes ||
++                        pwrite(wctx.mmap_tmp_fd, read_buf.data(), nbytes, (off_t) (sizeof(whisper_mmap_header) + offset)) != (ssize_t) nbytes) {
++                        WHISPER_LOG_WARN("%s: could not write tensor '%s' to '%s'\n", __func__, name.data(), wctx.mmap_tmp.c_str());
++                        return false;
++                    }
++                    mmap_placed.emplace_back(tensor, offset);
++                }
++                mmap_cursor = offset + nbytes;
++                mmap_seen++;
++            } else
++#endif
+             if (ggml_backend_buffer_is_host(tensor->buffer)) {
+                 // for the CPU and Metal backend, we can read directly into the tensor
+                 loader->read(loader->context, tensor->data, ggml_nbytes(tensor));
+@@ -1959,7 +2266,19 @@
+ 
+             total_size += ggml_nbytes(tensor);
+             model.n_loaded++;
++        }
++
++#if defined(WHISPER_MMAP)
++        if (mmap_plan.buft != nullptr && !mmap_plan.buf) {
++            mmap_plan.buf = whisper_mmap_finish(wctx, mmap_plan, mmap_cursor);
++            if (!mmap_plan.buf) {
++                return false;
++            }
++            for (const auto & placed : mmap_placed) {
++                ggml_backend_tensor_alloc(mmap_plan.buf, placed.first, (uint8_t *) wctx.mmap_addr + sizeof(whisper_mmap_header) + placed.second);
++            }
+         }
++#endif
+ 
+         WHISPER_LOG_INFO("%s: model size    = %7.2f MB\n", __func__, total_size/1e6);
+ 
+@@ -3734,7 +4053,16 @@
+     return result;
+ }
+ 
++static whisper_context * whisper_init_no_state(struct whisper_model_loader * loader, struct whisper_context_params params, const char * path_model, const char * path_mmap, const bool mmap_build);
++
++static whisper_context * whisper_init_from_file_no_state(const char * path_model, struct whisper_context_params params, const char * path_mmap, const bool mmap_build);
++
+ struct whisper_context * whisper_init_from_file_with_params_no_state(const char * path_model, struct whisper_context_params params) {
++    return whisper_init_from_file_no_state(path_model, params, nullptr, false);
++}
++
++// 말글 패치. path_mmap 은 가중치를 올릴 정렬 복사본의 경로다. mmap_build 이면 기존 복사본을 쓰지 않고 만든다.
++static whisper_context * whisper_init_from_file_no_state(const char * path_model, struct whisper_context_params params, const char * path_mmap, const bool mmap_build) {
+     WHISPER_LOG_INFO("%s: loading model from '%s'\n", __func__, path_model);
+ #ifdef _MSC_VER
+     // Convert UTF-8 path to wide string (UTF-16) for Windows, resolving character encoding issues.
+@@ -3769,8 +4097,15 @@
+         fin->close();
+     };
+ 
+-    auto ctx = whisper_init_with_params_no_state(&loader, params);
++#if defined(WHISPER_MMAP)
++    loader.skip = [](void * ctx, size_t skip_size) {
++        std::ifstream * fin = (std::ifstream*)ctx;
++        fin->seekg((std::streamoff) skip_size, std::ios::cur);
++    };
++#endif
+ 
++    auto ctx = whisper_init_no_state(&loader, params, path_model, path_mmap, mmap_build);
++
+     if (ctx) {
+         ctx->path_model = path_model;
+     }
+@@ -3818,6 +4153,10 @@
+ }
+ 
+ struct whisper_context * whisper_init_with_params_no_state(struct whisper_model_loader * loader, struct whisper_context_params params) {
++    return whisper_init_no_state(loader, params, nullptr, nullptr, false);
++}
++
++static whisper_context * whisper_init_no_state(struct whisper_model_loader * loader, struct whisper_context_params params, const char * path_model, const char * path_mmap, const bool mmap_build) {
+     ggml_time_init();
+ 
+     if (params.flash_attn && params.dtw_token_timestamps) {
+@@ -3835,6 +4174,19 @@
+     whisper_context * ctx = new whisper_context;
+     ctx->params = params;
+ 
++#if defined(WHISPER_MMAP)
++    // 말글 패치. 원본 모델 파일의 모습을 못 읽으면, 건너뛸 수 없는 로더라면 파일 매핑 없이 올린다.
++    ctx->mmap_path  = path_mmap ? path_mmap : "";
++    ctx->mmap_build = mmap_build;
++    if (!path_model || ctx->mmap_path.empty() || !loader->skip || !whisper_mmap_source_stat(ctx->mmap_source, path_model)) {
++        ctx->mmap_path.clear();
++    }
++#else
++    GGML_UNUSED(path_model);
++    GGML_UNUSED(path_mmap);
++    GGML_UNUSED(mmap_build);
++#endif
++
+     // A C++ exception escaping this extern "C" function aborts non-C++ callers
+     // (Rust via whisper-rs, Go via cgo, ...). whisper_model_load can throw
+     // (std::runtime_error here; vk::SystemError from the Vulkan backend during
+@@ -3852,6 +4204,9 @@
+     if (!model_loaded) {
+         loader->close(loader->context);
+         WHISPER_LOG_ERROR("%s: failed to load model\n", __func__);
++#if defined(WHISPER_MMAP)
++        whisper_mmap_abort(*ctx);
++#endif
+         delete ctx;
+         return nullptr;
+     }
+@@ -3861,6 +4216,62 @@
+     return ctx;
+ }
+ 
++#if defined(WHISPER_MMAP)
++// 말글 패치. 기존 복사본의 매핑 → 복사본 만들기 → 일반 올림 순으로 시도한다. 앞 단계가 실패하면 다음 단계로 간다.
++struct whisper_context * whisper_init_from_file_with_params_mmap(const char * path_model, const char * path_mmap, struct whisper_context_params params) {
++    whisper_context * ctx = nullptr;
++
++    if (path_mmap && path_mmap[0]) {
++        whisper_mmap_source src = {};
++        if (whisper_mmap_source_stat(src, path_model)) {
++            // 1단계. 기존 복사본이 이 원본의 것이면 그것을 매핑해서 올린다.
++            if (whisper_mmap_matches(path_mmap, src)) {
++                ctx = whisper_init_from_file_no_state(path_model, params, path_mmap, false);
++                if (!ctx) {
++                    WHISPER_LOG_WARN("%s: trying to create the aligned copy\n", __func__);
++                }
++            }
++            // 2단계. 1단계가 실패했거나 쓸 복사본이 없다. 복사본을 만들면서 올린다.
++            if (!ctx) {
++                ctx = whisper_init_from_file_no_state(path_model, params, path_mmap, true);
++                if (!ctx) {
++                    WHISPER_LOG_WARN("%s: trying a normal load\n", __func__);
++                }
++            }
++        }
++    }
++    // 3단계. 복사본 경로가 없거나 복사본을 만들지도 못했다. 매핑 없이 일반 방식으로 올린다.
++    if (!ctx) {
++        ctx = whisper_init_from_file_with_params_no_state(path_model, params);
++    }
++    if (!ctx) {
++        return nullptr;
++    }
++
++    ctx->state = whisper_init_state(ctx);
++    if (!ctx->state) {
++        whisper_free(ctx);
++        return nullptr;
++    }
++
++    return ctx;
++}
++
++struct whisper_mmap_info whisper_get_mmap_info(const struct whisper_context * ctx) {
++    return ctx ? ctx->mmap_info : whisper_mmap_info{};
++}
++#else
++struct whisper_context * whisper_init_from_file_with_params_mmap(const char * path_model, const char * path_mmap, struct whisper_context_params params) {
++    GGML_UNUSED(path_mmap);
++    return whisper_init_from_file_with_params(path_model, params);
++}
++
++struct whisper_mmap_info whisper_get_mmap_info(const struct whisper_context * ctx) {
++    GGML_UNUSED(ctx);
++    return whisper_mmap_info{};
++}
++#endif
++
+ struct whisper_context * whisper_init_from_file_with_params(const char * path_model, struct whisper_context_params params) {
+     whisper_context * ctx = whisper_init_from_file_with_params_no_state(path_model, params);
+     if (!ctx) {
+@@ -3995,6 +4406,11 @@
+             ggml_backend_buffer_free(buf);
+         }
+ 
++#if defined(WHISPER_MMAP)
++        // 말글 패치. 매핑을 감싼 버퍼가 다 풀린 뒤에 매핑을 내린다.
++        whisper_mmap_close(*ctx);
++#endif
++
+         whisper_free_state(ctx->state);
+ 
+         delete ctx;

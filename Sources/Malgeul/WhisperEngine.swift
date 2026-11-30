@@ -88,7 +88,8 @@ final class WhisperEngine {
         var contextParams = whisper_context_default_params()
         contextParams.use_gpu = true
         contextParams.flash_attn = true
-        guard let loaded = whisper_init_from_file_with_params(newPath, contextParams) else {
+        let alignedCopy = Paths.alignedCopyPath(for: newPath)
+        guard let loaded = whisper_init_from_file_with_params_mmap(newPath, alignedCopy, contextParams) else {
             throw Failure.loadFailed(newPath)
         }
         if let old = context {
@@ -98,7 +99,14 @@ final class WhisperEngine {
         lock.lock()
         path = newPath
         lock.unlock()
-        Log.info(String(format: "모델 올림: %@ (%.2f초)", newPath, Date().timeIntervalSince(started)))
+        // 가중치는 정렬 복사본의 파일 매핑으로 올라와 앱 메모리 수치에서 빠진다. 패치된 whisper.cpp 가 못 하면 일반 방식으로 올린다.
+        let mapping = whisper_get_mmap_info(loaded)
+        Log.info(String(format: "모델 올림: %@ (%.2f초) · 가중치 파일 매핑 %@", newPath, Date().timeIntervalSince(started), mapping.used ? "사용" : "미사용"))
+        if mapping.built {
+            Log.info(String(format: "정렬 복사본 생성 %.0f ms · %.1f MB · %@", mapping.build_ms, Double(mapping.bytes) / 1_048_576, alignedCopy ?? "-"))
+        } else if !mapping.used {
+            Log.warn("가중치를 파일 매핑으로 올리지 못해 일반 방식으로 올렸다")
+        }
         // 새 실행 파일의 첫 디코드에는 한 번만 드는 비용이 있어, 짧은 무음으로 여기서 미리 치른다.
         let warmed = Date()
         _ = try? decodeLocked([Float](repeating: 0, count: 8000), context: loaded)

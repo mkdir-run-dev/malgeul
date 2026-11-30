@@ -2,11 +2,12 @@
 import Foundation
 import PackageDescription
 
-// third_party/whisper.cpp 는 수정하지 않고, 이미 있는 Metal 빌드산 dylib 을 그대로 링크한다.
+// third_party/whisper.cpp 는 수정하지 않는다. build-whisper.sh 가 패치(patches/whisper-mmap.patch)를 적용해 빌드한
+// dylib 에 링크한다. 헤더는 서브모듈의 원본 것을 그대로 쓴다.
 // 패키지 폴더가 곧 저장소 루트다.
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let whisper = root.appendingPathComponent("third_party/whisper.cpp", isDirectory: true)
-let whisperBin = whisper.appendingPathComponent("build/bin").path
+let whisperBin = root.appendingPathComponent("build/whisper/cmake/bin").path
 let ggmlInclude = whisper.appendingPathComponent("ggml/include").path
 
 let package = Package(

@@ -15,7 +15,7 @@ enum CLI {
       --recover-sim                                                USB 뽑기처럼 버퍼 0 → 재구성 → 재시도를 흉내 낸다(장치는 건드리지 않음)
       --rate-check                                                 C300 샘플레이트를 48000→96000→48000 로 바꾸며 재구성을 본다(끝에 원복)
       --set-rate <Hz>                                              C300 샘플레이트를 직접 바꾼다(원복용)
-      --sleep-sim [--model <path>]                                실제 잠금 없이 잠금·해제와 같은 함수로 모델을 내렸다 올리며 메모리를 잰다
+      --sleep-sim [--model <path>] [--cycles <N>] [--switch <path>]   실제 잠금 없이 잠금·해제와 같은 함수로 모델을 내렸다 올리며 메모리를 잰다(--cycles 면 올림·내림을 N번 더 반복하고, --switch 면 끝에 그 모델로 바꿨다가 원래 모델로 돌아온다)
       --convert-check                                             마이크를 열지 않고 48kHz·44.1kHz 입력이 16kHz mono 로 바뀌는지 본다
       --replace-selftest                                          치환표 백업·상한·되돌리기를 임시 폴더로 검사한다(실제 폴더는 건드리지 않음)
       --caret-check [--app <번들 ID>] [--show-hud]                캐럿 위치를 출력한다(--app 면 그 앱을 앞으로 가져오지 않고 찾고, --show-hud 면 HUD 도 1.5초 보인다)
@@ -256,6 +256,8 @@ enum CLI {
     private static func sleepSim(_ arguments: [String]) {
         let controller = AppController.shared
         let modelPath = optionValue("--model", in: arguments) ?? AppModel.shared.modelPath
+        let cycles = Int(optionValue("--cycles", in: arguments) ?? "0") ?? 0
+        let switchTo = optionValue("--switch", in: arguments)
         var rows: [(String, String, String, String, String)] = []
         var failure = ""
 
@@ -307,6 +309,29 @@ enum CLI {
             controller.setModel(modelPath, reason: "시뮬레이션: 올림")
             controller.unloadForLockOrSleep(reason: "시뮬레이션: 올리는 중 잠금")
         }
+        // 6. 올림·내림을 더 반복한다. 잠금 해제 때마다 이 경로를 거치므로 반복할수록 메모리가 자라면 누수다.
+        if failure.isEmpty, cycles > 0 {
+            for cycle in 1 ... cycles {
+                _ = step("반복 \(cycle) 올림") {
+                    controller.setModel(modelPath, reason: "시뮬레이션: 반복")
+                }
+                _ = step("반복 \(cycle) 내림") {
+                    controller.unloadForLockOrSleep(reason: "시뮬레이션: 반복")
+                }
+                // 내린 뒤 1초 남짓은 GPU 쪽 메모리(약 70MB)가 아직 풀리지 않아 값이 두 가지로 나온다. 풀린 뒤 잰다.
+                RunLoop.main.run(until: Date().addingTimeInterval(2.0))
+                _ = measure("반복 \(cycle) 내림 2초 뒤")
+            }
+        }
+        // 7. 메뉴에서 모델을 바꾸는 경로. 올라 있는 상태에서 다른 모델로 바꿨다가 원래 모델로 돌아온다. 바꾼 모델 하나만 올라 있어야 한다.
+        if failure.isEmpty, let switchTo {
+            _ = step("다른 모델로 바꿈") {
+                controller.setModel(switchTo, reason: "시뮬레이션: 모델 바꿈")
+            }
+            _ = step("원래 모델로 돌아옴") {
+                controller.setModel(modelPath, reason: "시뮬레이션: 모델 되돌림")
+            }
+        }
 
         print("모델 \(URL(fileURLWithPath: modelPath).lastPathComponent) · 메모리 단위 MB(RSS=resident_size, footprint=phys_footprint)")
         print("| 단계 | 모델 상태 | RSS(MB) | footprint(MB) | 메뉴바 아이콘 |")
@@ -314,11 +339,14 @@ enum CLI {
         for row in rows {
             print("| \(row.0) | \(row.1) | \(row.2) | \(row.3) | \(row.4) |")
         }
-        print("멱등: 올림 신호 5회 → 올림 실행 \(controller.loadStarts)회(기대 4) · 내림 신호 5회 → 내림 실행 \(controller.unloadStarts)회(기대 4)")
+        // 모델을 바꾸는 것은 내림 없이 올림만 한다.
+        let extraLoads = cycles + (switchTo == nil ? 0 : 2)
+        let expectedUnloads = 4 + cycles
+        print("멱등: 올림 신호 \(5 + extraLoads)회 → 올림 실행 \(controller.loadStarts)회(기대 \(4 + extraLoads)) · 내림 신호 \(5 + cycles)회 → 내림 실행 \(controller.unloadStarts)회(기대 \(expectedUnloads))")
         if !failure.isEmpty {
             print(failure)
         }
-        let passed = failure.isEmpty && controller.loadStarts == 4 && controller.unloadStarts == 4
+        let passed = failure.isEmpty && controller.loadStarts == 4 + extraLoads && controller.unloadStarts == expectedUnloads
         controller.stop()
         exit(passed ? 0 : 1)
     }

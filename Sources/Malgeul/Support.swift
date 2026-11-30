@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 
 /// 파일(~/Library/Logs/말글/malgeul.log)과 stderr 둘 다에 남기는 로그.
@@ -74,6 +75,26 @@ enum Paths {
     /// 치환표 폴더: ~/Library/Application Support/말글/replace
     static var replaceFolder: URL {
         support.appendingPathComponent("replace", isDirectory: true)
+    }
+
+    /// 정렬 복사본 폴더: ~/Library/Application Support/말글/cache
+    static var cacheFolder: URL {
+        support.appendingPathComponent("cache", isDirectory: true)
+    }
+
+    /// 가중치 파일 매핑에 쓰는 정렬 복사본의 경로. 모델 하나당 하나이고 이름은 모델 파일 이름과 실제 절대 경로의 해시다.
+    /// 크기와 수정 시각은 복사본 머리글에 있어 whisper.cpp 가 원본과 대조하므로 다른 모델의 복사본은 쓰이지 않는다.
+    /// 폴더를 만들 수 없으면 nil 이고, 그때는 모델을 일반 방식으로 올린다.
+    static func alignedCopyPath(for modelPath: String) -> String? {
+        let url = URL(fileURLWithPath: modelPath)
+        let digest = SHA256.hash(data: Data(url.resolvingSymlinksInPath().path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        do {
+            try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
+        } catch {
+            Log.error("정렬 복사본 폴더를 만들지 못해 모델을 일반 방식으로 올린다: \(error.localizedDescription)")
+            return nil
+        }
+        return cacheFolder.appendingPathComponent("\(url.lastPathComponent).\(digest).aligned").path
     }
 
     /// 치환표의 옛 위치(폴더로 옮기기 전).
