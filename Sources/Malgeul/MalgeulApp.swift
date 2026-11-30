@@ -75,7 +75,7 @@ struct MenuContent: View {
         if model.modelMissing {
             // 자동으로 내려받지 않는다. 어디에 무엇을 둬야 하는지 알려 주기만 한다.
             Text("모델이 없습니다. 모델 폴더에 \(Paths.defaultModelName) 파일을 넣어 주세요.")
-            Text("모델은 Hugging Face(ggerganov/whisper.cpp)에서 구할 수 있습니다.")
+            Text("모델은 Hugging Face(batiai/batisay-ko-turbo)에서 구할 수 있습니다.")
             Text("모델 폴더: \((Paths.modelFolder.path as NSString).abbreviatingWithTildeInPath)")
         }
         // 모델은 이 서브메뉴 하나로 다룬다. 목록은 메뉴를 열 때마다 다시 읽는다(AppController.refresh).

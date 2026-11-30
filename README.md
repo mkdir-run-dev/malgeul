@@ -3,7 +3,7 @@
 macOS 메뉴바 받아쓰기 앱. 단축키(기본 F2)를 누르고 있는 동안 마이크로 녹음하고, 손을 떼면 로컬 whisper.cpp 모델로 받아써서 캐럿 위치에 붙여넣습니다. 서버 없이 whisper.cpp를 라이브러리로 직접 연결해 씁니다. 모델 가중치는 파일 매핑으로 올려서, 모델을 올린 동안 앱의 메모리(footprint)가 약 800MB에서 약 200MB입니다.
 
 - 앱 이름: 말글 (실행 파일 `Malgeul`, 번들 ID `com.bagjongyeon.malgeul`)
-- 요구 사항: Swift 6 도구 모음(`swift-tools-version 6.0`), cmake
+- 요구 사항: Swift 6 도구 모음(`swift-tools-version 6.0`, Xcode 또는 CLT), git, patch, cmake(보통 `brew install cmake`). 저장소는 private라 clone 에 GitHub 인증이 필요합니다.
 - 최소 macOS: 실행 파일은 14입니다. 다만 `build-whisper.sh`로 빌드한 whisper.cpp dylib 는 빌드한 macOS 버전이 최소가 됩니다(macOS 27 에서 빌드하면 27.0). 그래서 그 앱은 빌드한 OS 보다 오래된 macOS 에서는 로드되지 않습니다. 더 오래된 macOS 도 지원하려면 `build-whisper.sh`의 cmake 명령에 `-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0` 을 더하세요. 이 조합은 확인하지 않았습니다.
 
 ## 기능
@@ -29,7 +29,7 @@ macOS 메뉴바 받아쓰기 앱. 단축키(기본 F2)를 누르고 있는 동�
 - 모델 폴더의 `ggml-*.bin` 목록에서 고르면 그 모델을 다시 올립니다. 올릴 때 짧은 무음으로 첫 디코드 예열을 합니다.
 - 화면 잠금·시스템 잠자기일 때 모델을 내리고, 잠금 해제·깨어남일 때 다시 올립니다. 화면만 꺼질 때는 내리지 않습니다.
 - greedy(beam 1), 언어 ko, 스레드 4.
-- 가중치는 파일 매핑으로 올립니다. 처음 올리는 모델은 텐서를 32바이트에 맞춰 늘어놓은 정렬 복사본을 `~/Library/Application Support/말글/cache/`에 만들고, 다음부터는 그 복사본을 매핑합니다. 복사본은 모델 하나당 모델과 거의 같은 크기입니다(`large-v3-turbo-q5_0` 계열은 약 547MB).
+- 가중치는 파일 매핑으로 올립니다. 처음 올리는 모델은 텐서를 32바이트에 맞춰 늘어놓은 정렬 복사본을 `~/Library/Application Support/말글/cache/`에 만들고, 다음부터는 그 복사본을 매핑합니다. 복사본은 모델 하나당 모델과 거의 같은 크기입니다(`ggml-batisay-ko-turbo-q5_0.bin`은 원본 574,041,195 B, 정렬 복사본 573,401,504 B).
 - 복사본의 머리글에는 원본 모델의 경로·크기·수정 시각이 있습니다. 하나라도 다르면 복사본을 다시 만듭니다. 원본 모델 파일은 건드리지 않습니다. 복사본을 지우면 다음 올림 때 다시 생깁니다.
 - 복사본을 만들 수 없거나 매핑할 수 없으면 모델을 일반 방식으로 올립니다. 이때는 메모리가 약 800MB로 돌아가고 로그에 그 사실이 남습니다.
 - 줄어드는 것은 앱에 계상되는 footprint입니다. GPU가 가중치 페이지를 쓰는 동안 그 페이지는 시스템 메모리에 고정되는데, 이것은 패치 전의 사적 메모리도 같았습니다. 그래서 기계가 실제로 쓰는 물리 메모리는 패치 전과 비슷합니다.
@@ -60,6 +60,13 @@ cd malgeul
 - `swift build` 때 `linking with dylib '@rpath/libwhisper.1.dylib' which was built for newer version` 경고가 나옵니다. 실행 파일(최소 14.0)과 whisper.cpp dylib(최소 = 빌드한 OS 버전)이 달라서입니다.
 - `build-app.sh`는 `build/말글.app`을 만들고, `--install`이면 `/Applications/말글.app`에 놓습니다. 말글이 실행 중이면 설치하지 않습니다.
 - `--install` 없이 `./build-app.sh release`만 하면 번들만 만듭니다.
+
+기본 모델은 앱이 내려받지 않으므로 직접 모델 폴더에 넣습니다.
+
+```sh
+mkdir -p ~/Library/Application\ Support/말글/models
+curl -L -o ~/Library/Application\ Support/말글/models/ggml-batisay-ko-turbo-q5_0.bin https://huggingface.co/batiai/batisay-ko-turbo/resolve/main/ggml-batisay-ko-turbo-q5_0.bin
+```
 
 ### whisper.cpp 패치
 
@@ -107,9 +114,9 @@ SIGN_IDENTITY="<인증서 해시 또는 이름>" ./build-app.sh release --instal
 
 ### 모델
 
-`~/Library/Application Support/말글/models/`에 whisper.cpp 용 `ggml-*.bin`을 넣습니다. 기본 이름은 `ggml-large-v3-turbo-q5_0.bin`이고, Hugging Face의 `ggerganov/whisper.cpp`에서 구합니다. 앱이 내려받지는 않습니다. 모델이 없으면 메뉴에 안내가 나옵니다.
+`~/Library/Application Support/말글/models/`에 whisper.cpp 용 `ggml-*.bin`을 넣습니다. 기본 이름은 `ggml-batisay-ko-turbo-q5_0.bin`이고, Hugging Face의 `batiai/batisay-ko-turbo`에서 구합니다(위 설치 절의 `curl`). 앱이 내려받지는 않습니다. 모델이 없으면 메뉴에 안내가 나옵니다.
 
-한국어를 주로 쓰면 `ggml-batisay-ko-turbo-q5_0.bin`을 쓸 수 있습니다. Hugging Face의 `batiai/batisay-ko-turbo`에서 구합니다. 같은 모델 폴더에 넣은 뒤, 메뉴의 '모델'에서 고르면 됩니다.
+다른 `ggml-*.bin`을 같은 폴더에 넣으면 메뉴의 '모델'에서 고를 수 있습니다.
 
 ## 폴더 구조
 
@@ -179,8 +186,10 @@ SIGN_IDENTITY="<인증서 해시 또는 이름>" ./build-app.sh release --instal
 받아쓰기 시험:
 
 ```sh
-Malgeul --wav-sim wavs/mixed_ko_en.wav wavs/code_async.wav wavs/code_github_push.wav --model <ggml-large-v3-turbo-q5_0.bin 경로>
+Malgeul --wav-sim wavs/mixed_ko_en.wav wavs/code_async.wav wavs/code_github_push.wav --model <ggml-batisay-ko-turbo-q5_0.bin 경로>
 ```
+
+기본 모델은 `ggml-batisay-ko-turbo-q5_0.bin`으로 바뀌었습니다.
 
 `large-v3-turbo-q5_0` 모델에서의 기대 결과:
 

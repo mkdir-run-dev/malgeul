@@ -60,7 +60,7 @@ enum Log {
 
 /// 모델과 치환 파일의 위치. 사용자가 고른 경로 → Application Support/말글 → 레거시(이전 프로토타입 폴더) 순으로 찾는다.
 enum Paths {
-    static let defaultModelName = "ggml-large-v3-turbo-q5_0.bin"
+    static let defaultModelName = "ggml-batisay-ko-turbo-q5_0.bin"
 
     /// ~/Library/Application Support/말글
     static var support: URL {
