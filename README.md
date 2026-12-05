@@ -207,6 +207,6 @@ Malgeul --wav-sim wavs/mixed_ko_en.wav wavs/code_async.wav wavs/code_github_push
 
 ## 라이선스
 
-말글의 소스는 [GPL-3.0](LICENSE)입니다.
+말글의 소스는 [GPL-3.0-only](LICENSE)입니다.
 
 whisper.cpp는 [MIT](third_party/whisper.cpp/LICENSE)입니다. `patches/whisper-mmap.patch`는 빌드 때만 적용되는 로컬 패치이고, 서브모듈과 그 라이선스 파일은 바꾸지 않습니다.
