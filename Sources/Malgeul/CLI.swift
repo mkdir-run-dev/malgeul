@@ -231,7 +231,6 @@ enum CLI {
         let modelPath = AppModel.shared.modelPath
         let realModel = URL(fileURLWithPath: modelPath).resolvingSymlinksInPath().path
         print("모델 폴더: \(Paths.modelFolder.path)")
-        print("레거시 폴백: \(Paths.legacyModels.path)")
         print("모델 목록: \(Paths.modelFiles().map(\.lastPathComponent).joined(separator: ", "))")
         print("현재 모델: \(modelPath)\(realModel == modelPath ? "" : " (링크 → \(realModel))")")
         print("현재 단축키 설정: \(AppModel.shared.hotkey.rawValue)")

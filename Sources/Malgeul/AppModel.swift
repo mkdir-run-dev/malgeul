@@ -79,7 +79,7 @@ final class AppModel {
         }
     }
 
-    /// 메뉴에서 고른 경로 → 모델 폴더의 기본 모델 → 레거시 폴더 순서(Paths 참고).
+    /// 메뉴에서 고른 경로 → 모델 폴더의 기본 모델 순서(Paths 참고).
     private static func initialModelPath() -> String {
         Paths.defaultModelPath() ?? ""
     }

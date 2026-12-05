@@ -3,7 +3,7 @@
 macOS 메뉴바 받아쓰기 앱. 단축키(기본 F2)를 누르고 있는 동안 마이크로 녹음하고, 손을 떼면 로컬 whisper.cpp 모델로 받아써서 캐럿 위치에 붙여넣습니다. 서버 없이 whisper.cpp를 라이브러리로 직접 연결해 씁니다. 모델 가중치는 파일 매핑으로 올려서, 모델을 올린 동안 앱의 메모리(footprint)가 약 800MB에서 약 200MB입니다.
 
 - 앱 이름: 말글 (실행 파일 `Malgeul`, 번들 ID `com.bagjongyeon.malgeul`)
-- 요구 사항: Swift 6 도구 모음(`swift-tools-version 6.0`, Xcode 또는 CLT), git, patch, cmake(보통 `brew install cmake`). 저장소는 private라 clone 에 GitHub 인증이 필요합니다.
+- 요구 사항: Swift 6 도구 모음(`swift-tools-version 6.0`, Xcode 또는 CLT), git, patch, cmake(보통 `brew install cmake`).
 - 최소 macOS: 실행 파일은 14입니다. 다만 `build-whisper.sh`로 빌드한 whisper.cpp dylib 는 빌드한 macOS 버전이 최소가 됩니다(macOS 27 에서 빌드하면 27.0). 그래서 그 앱은 빌드한 OS 보다 오래된 macOS 에서는 로드되지 않습니다. 더 오래된 macOS 도 지원하려면 `build-whisper.sh`의 cmake 명령에 `-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0` 을 더하세요. 이 조합은 확인하지 않았습니다.
 
 ## 기능
@@ -205,8 +205,8 @@ Malgeul --wav-sim wavs/mixed_ko_en.wav wavs/code_async.wav wavs/code_github_push
 
 - [results.md](docs/history/results.md) (모델 비교 결과)
 
-이전 프로토타입 폴더가 있으면 모델과 치환표를 그쪽에서도 찾습니다(폴백용, 읽기·복사만).
-
 ## 라이선스
+
+말글의 소스는 [GPL-3.0](LICENSE)입니다.
 
 whisper.cpp는 [MIT](third_party/whisper.cpp/LICENSE)입니다. `patches/whisper-mmap.patch`는 빌드 때만 적용되는 로컬 패치이고, 서브모듈과 그 라이선스 파일은 바꾸지 않습니다.

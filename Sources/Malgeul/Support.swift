@@ -58,7 +58,7 @@ enum Log {
     }
 }
 
-/// 모델과 치환 파일의 위치. 사용자가 고른 경로 → Application Support/말글 → 레거시(이전 프로토타입 폴더) 순으로 찾는다.
+/// 모델과 치환 파일의 위치. 사용자가 고른 경로 → Application Support/말글 순으로 찾는다.
 enum Paths {
     static let defaultModelName = "ggml-batisay-ko-turbo-q5_0.bin"
 
@@ -102,15 +102,6 @@ enum Paths {
         support.appendingPathComponent("replace.tsv")
     }
 
-    /// 개발 편의용 옛 위치. 지우지 않고 폴백으로만 쓴다.
-    static var legacyModels: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("이전 프로토타입 폴더/models", isDirectory: true)
-    }
-
-    private static var legacyReplaceTable: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("이전 프로토타입 폴더/replace.tsv")
-    }
-
     private static func exists(_ url: URL) -> Bool {
         // 심볼릭 링크는 따라가서 본다.
         FileManager.default.fileExists(atPath: url.path)
@@ -123,30 +114,26 @@ enum Paths {
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
-    /// 메뉴에 보여 줄 모델 목록. 모델 폴더의 ggml-*.bin, 거기에 하나도 없으면 레거시 폴더의 것.
+    /// 메뉴에 보여 줄 모델 목록. 모델 폴더의 ggml-*.bin.
     static func modelFiles() -> [URL] {
-        let own = ggmlModels(in: modelFolder)
-        return own.isEmpty ? ggmlModels(in: legacyModels) : own
+        ggmlModels(in: modelFolder)
     }
 
-    /// 모델 경로. 메뉴에서 고른 경로 → 모델 폴더(기본 이름 우선) → 레거시 폴더 순이다.
-    /// 레거시 폴더 안의 경로는 옛 기본값일 뿐이므로 고른 경로로 보지 않는다.
+    /// 모델 경로. 메뉴에서 고른 경로 → 모델 폴더(기본 이름 우선) 순이다.
     static func defaultModelPath() -> String? {
-        if let chosen = UserDefaults.standard.string(forKey: "modelPath"), exists(URL(fileURLWithPath: chosen)), !chosen.hasPrefix(legacyModels.path + "/") {
+        if let chosen = UserDefaults.standard.string(forKey: "modelPath"), exists(URL(fileURLWithPath: chosen)) {
             return chosen
         }
-        for folder in [modelFolder, legacyModels] {
-            let files = ggmlModels(in: folder)
-            if let found = files.first(where: { $0.lastPathComponent == defaultModelName }) ?? files.first {
-                return found.path
-            }
+        let files = ggmlModels(in: modelFolder)
+        if let found = files.first(where: { $0.lastPathComponent == defaultModelName }) ?? files.first {
+            return found.path
         }
         return nil
     }
 
     /// 치환 파일. 고른 경로(replaceTablePath 설정) → 치환표 폴더(replace/replace.tsv) 순이다.
-    /// 치환표 폴더에 없으면: 옛 위치의 파일을 폴더로 옮기고 → 레거시(없으면 번들 기본값)를 복사해 두고 그것을 쓴다.
-    /// 레거시 원본은 건드리지 않는다. 어느 쪽도 없으면 nil(치환 없이 동작).
+    /// 치환표 폴더에 없으면: 옛 위치의 파일을 폴더로 옮기고 → 없으면 번들 기본값을 복사해 두고 그것을 쓴다.
+    /// 어느 쪽도 없으면 nil(치환 없이 동작).
     static func replaceTable() -> URL? {
         if let chosen = UserDefaults.standard.string(forKey: "replaceTablePath"), exists(URL(fileURLWithPath: chosen)) {
             return URL(fileURLWithPath: chosen)
@@ -158,7 +145,7 @@ enum Paths {
         if exists(oldReplaceTable) {
             return moveReplaceTable(from: oldReplaceTable, to: own) ? own : oldReplaceTable
         }
-        let origin = exists(legacyReplaceTable) ? legacyReplaceTable : Bundle.main.url(forResource: "replace.default", withExtension: "tsv")
+        let origin = Bundle.main.url(forResource: "replace.default", withExtension: "tsv")
         if let origin {
             do {
                 // 치환표 폴더까지 만들어야 그 안으로 복사된다.
@@ -174,8 +161,7 @@ enum Paths {
                 Log.error("치환표 복사 실패: \(error.localizedDescription)")
             }
         }
-        // 복사하지 못했으면 레거시를 읽기만 해서 쓴다.
-        return exists(legacyReplaceTable) ? legacyReplaceTable : nil
+        return nil
     }
 
     /// 옛 위치의 치환표를 치환표 폴더로 옮긴다. 복사한 뒤 내용(sha1)이 같을 때만 원본을 지운다.

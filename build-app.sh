@@ -35,7 +35,7 @@ cp "$BIN_DIR/$NAME" "$APP/Contents/MacOS/$NAME"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp Resources/icon-src/menubar-A2-dot.svg "$APP/Contents/Resources/menubar-A2-dot.svg"
-# 저장소용 기본 치환표. App Support 와 레거시에 다 없을 때 앱이 이것을 복사해 쓴다.
+# 저장소용 기본 치환표. App Support 에 없을 때 앱이 이것을 복사해 쓴다.
 cp Resources/replace.default.tsv "$APP/Contents/Resources/replace.default.tsv"
 
 # whisper.cpp dylib 들. install name 이 @rpath/libX.1.dylib 이므로 그 이름으로 넣는다.
